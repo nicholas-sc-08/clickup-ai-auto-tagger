@@ -14,7 +14,7 @@ export interface ClickUpCustomField {
   date_created?: string;
   hide_from_guests?: boolean;
   required?: boolean;
-  value?: string | number | boolean | null;
+  value?: unknown;
 }
 
 export interface ClickUpTask {
@@ -23,6 +23,8 @@ export interface ClickUpTask {
   description?: string | null;
   text_content?: string | null;
   url?: string;
+  status?: { status: string; [key: string]: unknown };
+  list?: { id: string; [key: string]: unknown };
   custom_fields?: ClickUpCustomField[];
   [key: string]: unknown;
 }
