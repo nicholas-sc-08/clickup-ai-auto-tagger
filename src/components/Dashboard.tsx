@@ -1,8 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { motion } from "framer-motion";
-import { Activity, ArrowDownRight, ArrowUpRight, Bot, Check, ChevronDown, CircleHelp, Clock3, Command, Copy, ExternalLink, GitBranch, Layers3, LoaderCircle, Plus, Radar, Settings2, ShieldCheck, Sparkles, Webhook, Zap } from "lucide-react";
+import { Activity, ArrowDownRight, ArrowUpRight, Check, ChevronDown, CircleHelp, Clock3, Command, Copy, ExternalLink, Layers3, LoaderCircle, Plus, Radar, Settings2, ShieldCheck, Sparkles, Webhook, Zap } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
 import { useToast } from "@/components/ui/Toast";
 
@@ -10,6 +10,7 @@ interface Classification { client: string | null; product: string | null; confid
 interface Health { clickup: boolean; gemini: boolean }
 interface Webhook { id: string; endpoint: string; events: string[]; secret?: string; health?: { status: string } }
 interface CustomField { id: string; name: string; type: string }
+interface BackfillProgress { processed: number; total: number; failed: number; currentTask: string }
 
 const examples = [
   { title: "Checkout crashes after promo code", description: "When a customer applies a discount code during checkout, the page returns a 500 error. This affects the Northstar storefront running on Shopify." },
@@ -34,12 +35,29 @@ export default function Dashboard() {
   const [listId, setListId] = useState("900700253157");
   const [fields, setFields] = useState<CustomField[]>([]);
   const [fieldsLoading, setFieldsLoading] = useState(false);
+  const [backfillRunning, setBackfillRunning] = useState(false);
+  const [backfillProgress, setBackfillProgress] = useState<BackfillProgress | null>(null);
+  const stopBackfillRef = useRef(false);
 
   const loadHealth = useCallback(async () => {
     try { const response = await fetch("/api/health"); setHealth(await response.json() as Health); }
     catch { setHealth({ clickup: false, gemini: false }); }
   }, []);
-  useEffect(() => { void loadHealth(); }, [loadHealth]);
+  useEffect(() => {
+    let cancelled = false;
+    const checkHealth = async () => {
+      try {
+        const response = await fetch("/api/health");
+        if (!response.ok) throw new Error("Health check failed.");
+        const data = await response.json() as Health;
+        if (!cancelled) setHealth(data);
+      } catch {
+        if (!cancelled) setHealth({ clickup: false, gemini: false });
+      }
+    };
+    void checkHealth();
+    return () => { cancelled = true; };
+  }, []);
 
   async function runClassification(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -113,6 +131,50 @@ export default function Dashboard() {
     }
   }
 
+  async function runBackfill() {
+    stopBackfillRef.current = false;
+    setBackfillRunning(true);
+    setBackfillProgress({ processed: 0, total: 0, failed: 0, currentTask: "Scanning OPEN SUP…" });
+    let page = 0;
+    let processed = 0;
+    let total = 0;
+    let failed = 0;
+
+    try {
+      while (!stopBackfillRef.current) {
+        const listResponse = await fetch(`/api/backfill?page=${page}`);
+        const listData = await listResponse.json() as { tasks?: Array<{ id: string; name: string }>; hasMore?: boolean; error?: string };
+        if (!listResponse.ok) throw new Error(listData.error ?? "Could not load OPEN SUP tasks.");
+        const tasks = listData.tasks ?? [];
+        total += tasks.length;
+        setBackfillProgress({ processed, total, failed, currentTask: tasks.length ? "Preparing tasks…" : "Scanning OPEN SUP…" });
+
+        for (const task of tasks) {
+          if (stopBackfillRef.current) break;
+          setBackfillProgress({ processed, total, failed, currentTask: task.name });
+          try {
+            const response = await fetch("/api/backfill", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ taskId: task.id }) });
+            const data = await response.json() as { error?: string };
+            if (!response.ok) throw new Error(data.error ?? "Task could not be tagged.");
+          } catch {
+            failed += 1;
+          }
+          processed += 1;
+          setBackfillProgress({ processed, total, failed, currentTask: task.name });
+        }
+        if (!listData.hasMore || stopBackfillRef.current) break;
+        page += 1;
+      }
+      const stopped = stopBackfillRef.current;
+      toast(stopped ? "Backfill paused" : "Backfill complete", `${processed} task${processed === 1 ? "" : "s"} checked · ${failed} failed${!stopped && failed === 0 ? "" : ". Review and run again to retry missing fields."}`, failed ? "error" : "success");
+    } catch (error) {
+      toast("Backfill failed", error instanceof Error ? error.message : "Could not scan OPEN SUP tasks.", "error");
+    } finally {
+      setBackfillRunning(false);
+      setBackfillProgress(null);
+    }
+  }
+
   function chooseExample(index: number) { setTitle(examples[index].title); setDescription(examples[index].description); setClassification(null); }
 
   return <main className="app-shell">
@@ -158,6 +220,18 @@ export default function Dashboard() {
             {fieldsLoading && <div className="field-skeleton-list" aria-label="Loading custom fields"><div className="skeleton field-skeleton-row" /><div className="skeleton field-skeleton-row" /><div className="skeleton field-skeleton-row" /></div>}
             {!fieldsLoading && fields.length > 0 && <div className="fields-results" aria-live="polite"><div className="fields-results-heading"><span>{fields.length} {fields.length === 1 ? "field" : "fields"} found</span><span>List {listId}</span></div>{fields.map((field) => <div className="custom-field-row" key={field.id}><div className="custom-field-name"><strong>{field.name}</strong><code>{field.id}</code></div><span className="custom-field-type">{field.type}</span><button className="button button-secondary copy-field-button" type="button" onClick={() => void copyFieldId(field)}><Copy size={13} /> Copy ID</button></div>)}</div>}
             {!fieldsLoading && fields.length === 0 && <div className="fields-empty">Enter a list ID and fetch its custom fields to see their names and types.</div>}
+          </div>
+        </section>
+
+        <section className="section-block backfill-section" aria-labelledby="backfill-title">
+          <div className="section-heading"><div><h2 id="backfill-title">Backfill OPEN SUP tickets</h2><p>Classify existing tasks in the support list that are missing a product or client.</p></div></div>
+          <div className="card backfill-card">
+            <div className="backfill-copy"><div className="backfill-icon"><Layers3 size={16} /></div><div><strong>Tag unclassified cards</strong><span>Scans the OPEN SUP status in list 900700253157. Existing field values are preserved.</span></div></div>
+            <div className="backfill-actions">
+              {backfillRunning && <button className="button button-secondary button-small" type="button" onClick={() => { stopBackfillRef.current = true; }}>Stop after current</button>}
+              <button className="button button-primary" type="button" disabled={backfillRunning} onClick={() => void runBackfill()}>{backfillRunning ? <><LoaderCircle size={15} className="spin" /> Tagging…</> : <><Sparkles size={15} /> Tag untagged cards</>}</button>
+            </div>
+            {backfillProgress && <div className="backfill-progress" aria-live="polite"><div className="backfill-progress-top"><span>{backfillProgress.processed} of {backfillProgress.total} tasks checked</span><span>{backfillProgress.failed} failed</span></div><div className="backfill-progress-track"><div style={{ width: `${backfillProgress.total ? Math.min(100, (backfillProgress.processed / backfillProgress.total) * 100) : 0}%` }} /></div><div className="backfill-current">{backfillProgress.currentTask}</div></div>}
           </div>
         </section>
 

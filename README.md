@@ -10,6 +10,7 @@ The project uses the Next.js App Router with strict TypeScript, Tailwind CSS 4, 
 src/
   app/                    App Router pages, styling, and API handlers
     api/classify/          Playground classification endpoint
+    api/backfill/          Paginated recovery of untagged OPEN SUP tasks
     api/fields/            List custom fields for a ClickUp List
     api/health/            Server-side credential presence checks
     api/setup-webhook/     List or register ClickUp webhooks
@@ -21,7 +22,7 @@ src/
   types/                   ClickUp payload and API types
 ```
 
-The webhook handler verifies ClickUp's `X-Signature` HMAC-SHA256 header against `CLICKUP_WEBHOOK_SECRET`, accepts `taskCreated` events and `taskUpdated` events that change the task title or description, fetches the full task, classifies its title and description, and updates configured custom fields. This also handles integrations that create a task first and populate its description in a later update. Custom-field updates are ignored by the text-change filter to prevent reclassification loops. The Gemini response is constrained to JSON with `client`, `product`, and `confidence` properties. Missing classifications are left untouched. The overview chart and summary counters currently show labeled sample metrics; live event history and durable analytics storage are not part of this starter.
+The webhook handler verifies ClickUp's `X-Signature` HMAC-SHA256 header against `CLICKUP_WEBHOOK_SECRET`, accepts `taskCreated` events and `taskUpdated` events that change the task title or description, fetches the full task, classifies its title and description, and updates configured custom fields. This also handles integrations that create a task first and populate its description in a later update. Custom-field updates are ignored by the text-change filter to prevent reclassification loops. The Gemini response is constrained to JSON with `client`, `product`, and `confidence` properties. If the model cannot choose a valid option, or reports confidence below 0.65, the classifier uses the matching `Não Identificado` option when it exists in each configured field. For account and login issues, the deterministic `MYACC` product rule takes precedence. The overview chart and summary counters currently show labeled sample metrics; live event history and durable analytics storage are not part of this starter.
 
 ## Instalação na sua máquina (Windows)
 
@@ -55,6 +56,8 @@ Abra `.env.local` e preencha:
 | `NEXT_PUBLIC_APP_URL` | Deixe `http://localhost:3001` para abrir o painel local; ao registrar o webhook, informe a URL pública do túnel |
 
 Nunca publique `.env.local` nem envie as chaves ao GitHub. O `.gitignore` já ignora `.env.local` e o executável local `cloudflared.exe`.
+
+Para que a classificação desconhecida seja gravada, confirme que os campos PRODUTO e CLIENTES têm uma opção com o nome `Não Identificado` (acentos e maiúsculas não importam). Se ela não existir, o campo sem correspondência continuará sem alteração.
 
 ### 3. Iniciar o servidor
 
@@ -97,9 +100,11 @@ O webhook deve escutar `taskCreated` e `taskUpdated`. Se o endereço do túnel m
 
 Crie um ticket novo no HubSpot e aguarde alguns segundos. O HubSpot cria a task no ClickUp; o ClickUp envia o webhook; o servidor analisa o título e a descrição e grava as opções selecionadas nos campos PRODUTO e CLIENTES. O texto inteiro da descrição não é copiado para esses campos: ele serve como contexto para escolher as opções existentes.
 
-Para tickets sobre conta, login, senha, credenciais, autenticação ou perfil, a regra fixa seleciona a opção de produto **MYACC**. Os demais produtos e o cliente são classificados usando as opções disponíveis no ClickUp. O campo PRODUTO precisa conter a opção `MYACC`.
+Para tickets sobre conta, login, senha, credenciais, autenticação ou perfil, a regra fixa seleciona a opção de produto **MYACC**. Os demais produtos e o cliente são classificados usando as opções disponíveis no ClickUp. Se uma classificação não for identificada ou tiver confiança abaixo de 65%, a aplicação seleciona `Não Identificado`, se essa opção existir no campo. O campo PRODUTO precisa conter `MYACC` e `Não Identificado`; o campo CLIENTES também precisa conter `Não Identificado`.
 
 O botão **Classify ticket** no painel apenas testa uma classificação e mostra o resultado; ele não grava os campos de uma task. Para testar a gravação automática, crie o ticket pelo HubSpot e confira a task correspondente no ClickUp.
+
+Para preencher tickets antigos, use **Tag untagged cards** no painel. A ação percorre as tasks da lista `900700253157` no status `OPEN SUP`, processa uma por vez e só grava os campos que ainda estão vazios. Mantenha a página aberta até concluir; se interromper ou houver falhas, rode novamente. Tasks já preenchidas são ignoradas.
 
 ### 7. Parar ou iniciar novamente
 

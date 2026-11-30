@@ -35,7 +35,32 @@ export async function getListCustomFields(listId: string): Promise<ClickUpCustom
   return response.fields ?? [];
 }
 
-const CLASSIFICATION_LIST_ID = "900700253157";
+export const CLASSIFICATION_LIST_ID = "900700253157";
+export const BACKFILL_STATUS = "open sup";
+
+export function isCustomFieldEmpty(value: unknown): boolean {
+  if (value === null || value === undefined) return true;
+  if (typeof value === "string") return value.trim().length === 0;
+  if (Array.isArray(value)) return value.length === 0;
+  return false;
+}
+
+export function taskNeedsClassification(task: ClickUpTask): boolean {
+  const productFieldId = process.env.CLICKUP_PRODUCT_FIELD_ID;
+  const clientFieldId = process.env.CLICKUP_CLIENT_FIELD_ID;
+  if (!productFieldId || !clientFieldId) throw new Error("CLICKUP_PRODUCT_FIELD_ID and CLICKUP_CLIENT_FIELD_ID must be configured.");
+  const fields = task.custom_fields ?? [];
+  const product = fields.find((field) => field.id === productFieldId);
+  const client = fields.find((field) => field.id === clientFieldId);
+  return isCustomFieldEmpty(product?.value) || isCustomFieldEmpty(client?.value);
+}
+
+export async function getOpenSupportTasks(page: number): Promise<ClickUpTask[]> {
+  const query = new URLSearchParams({ page: String(page), include_closed: "false" });
+  query.append("statuses[]", BACKFILL_STATUS);
+  const response = await clickupFetch<{ tasks: ClickUpTask[] }>(`/list/${encodeURIComponent(CLASSIFICATION_LIST_ID)}/task?${query.toString()}`);
+  return response.tasks ?? [];
+}
 
 export async function getTicketFieldOptions(taskFields: ClickUpCustomField[] = []): Promise<TicketFieldOptions> {
   const productFieldId = process.env.CLICKUP_PRODUCT_FIELD_ID;
