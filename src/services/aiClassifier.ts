@@ -24,6 +24,13 @@ function normalizeForMatch(value: string): string {
   return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 }
 
+function findUnidentifiedOption(options: ClickUpCustomFieldOption[]): ClickUpCustomFieldOption | null {
+  return options.find((option) => {
+    const label = normalizeForMatch(optionLabel(option)).replace(/[^a-z0-9]+/g, " ").trim();
+    return label === "nao identificado" || label === "unidentified" || label === "unknown";
+  }) ?? null;
+}
+
 function isMyAccountIssue(title: string, description: string): boolean {
   const text = normalizeForMatch(`${title}\n${description}`);
   return /\b(my[\s-]*account|myacc|account|conta|login|log[\s-]?in|sign[\s-]?in|password|senha|credentials?|credenciais?|authentication|autenticacao|mfa|2fa|profile|perfil)\b/.test(text);
@@ -54,7 +61,7 @@ export async function classifyTicket(
 
   const ai = new GoogleGenAI({ apiKey });
   const request = {
-    input: `Classify this support ticket using only the allowed ClickUp field options below. For client and product, return the exact option ID, never its name. Return null when no option is clearly supported by the ticket. Do not invent, paraphrase, or select an ID that is not listed. Confidence is a number from 0 to 1.${accountIssue ? `\n\nThis ticket concerns an account, login, password, credentials, authentication, or profile issue. Set product to the exact MYACC option ID ${myAccountOption!.id}.` : ""}\n\nCLIENTES options (id and name):\n${JSON.stringify(clientOptions.map((option) => ({ id: option.id, name: optionLabel(option) })))}\n\nPRODUTO options (id and name):\n${JSON.stringify(productOptions.map((option) => ({ id: option.id, name: optionLabel(option) })))}\n\nTicket title: ${title}\n\nTicket description: ${description}`,
+    input: `Classify this support ticket using only the allowed ClickUp field options below. For client and product, return the exact option ID, never its name. Return null when no option is clearly supported by the ticket. Do not invent, paraphrase, or select an ID that is not listed. Confidence is a number from 0 to 1; use a value below 0.65 when the evidence is weak or ambiguous. The application will use the "Não Identificado" option for a null result or confidence below 0.65.${accountIssue ? `\n\nThis ticket concerns an account, login, password, credentials, authentication, or profile issue. Set product to the exact MYACC option ID ${myAccountOption!.id}.` : ""}\n\nCLIENTES options (id and name):\n${JSON.stringify(clientOptions.map((option) => ({ id: option.id, name: optionLabel(option) })))}\n\nPRODUTO options (id and name):\n${JSON.stringify(productOptions.map((option) => ({ id: option.id, name: optionLabel(option) })))}\n\nTicket title: ${title}\n\nTicket description: ${description}`,
     response_format: {
       type: "text",
       mime_type: "application/json",
@@ -81,11 +88,20 @@ export async function classifyTicket(
   const confidence = Number(result.confidence);
   const client = findOption(result.client, clientOptions);
   const product = accountIssue ? myAccountOption! : findOption(result.product, productOptions);
+  const unidentifiedClient = findUnidentifiedOption(clientOptions);
+  const unidentifiedProduct = findUnidentifiedOption(productOptions);
+  const belowConfidenceThreshold = !Number.isFinite(confidence) || confidence < 0.65;
+  const selectedClient = client && !belowConfidenceThreshold ? client : unidentifiedClient;
+  const selectedProduct = accountIssue
+    ? myAccountOption!
+    : product && !belowConfidenceThreshold
+      ? product
+      : unidentifiedProduct;
   return {
-    client: client ? optionLabel(client) : null,
-    product: product ? optionLabel(product) : null,
-    clientOptionId: client?.id ?? null,
-    productOptionId: product?.id ?? null,
+    client: selectedClient ? optionLabel(selectedClient) : null,
+    product: selectedProduct ? optionLabel(selectedProduct) : null,
+    clientOptionId: selectedClient?.id ?? null,
+    productOptionId: selectedProduct?.id ?? null,
     confidence: Number.isFinite(confidence) ? Math.max(0, Math.min(1, confidence)) : 0,
   };
 }

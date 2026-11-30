@@ -1,8 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import type { ClickUpWebhookEvent } from "@/types/clickup";
-import { updateCustomField, getTaskDetails, getTicketFieldOptions } from "@/services/clickup";
-import { classifyTicket } from "@/services/aiClassifier";
+import { processTicket } from "@/services/ticketProcessor";
 
 export const runtime = "nodejs";
 
@@ -37,18 +36,8 @@ export async function POST(request: Request) {
   if (!event.task_id) return NextResponse.json({ error: "Missing task_id." }, { status: 400 });
 
   try {
-    const task = await getTaskDetails(event.task_id);
-    const options = await getTicketFieldOptions(task.custom_fields ?? []);
-    const classification = await classifyTicket(task.name, task.description ?? task.text_content ?? "", options);
-    const updates: Promise<void>[] = [];
-    if (classification.productOptionId && process.env.CLICKUP_PRODUCT_FIELD_ID) {
-      updates.push(updateCustomField(task.id, process.env.CLICKUP_PRODUCT_FIELD_ID, classification.productOptionId, "labels"));
-    }
-    if (classification.clientOptionId && process.env.CLICKUP_CLIENT_FIELD_ID) {
-      updates.push(updateCustomField(task.id, process.env.CLICKUP_CLIENT_FIELD_ID, classification.clientOptionId, "drop_down"));
-    }
-    await Promise.all(updates);
-    return NextResponse.json({ received: true, taskId: task.id, classification });
+    const result = await processTicket(event.task_id);
+    return NextResponse.json({ received: true, ...result });
   } catch (error) {
     console.error("ClickUp webhook processing failed:", error);
     return NextResponse.json({ error: "Ticket processing failed." }, { status: 500 });
