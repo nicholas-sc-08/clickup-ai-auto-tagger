@@ -25,6 +25,13 @@ export async function processTicket(taskId: string, onlyFillEmptyFields = false)
   const clientFieldId = process.env.CLICKUP_CLIENT_FIELD_ID;
   if (!productFieldId || !clientFieldId) throw new Error("CLICKUP_PRODUCT_FIELD_ID and CLICKUP_CLIENT_FIELD_ID must be configured.");
 
+  if (classification.productOptionId && !options.product.some((option) => option.id === classification.productOptionId)) {
+    throw new Error("The classifier returned a product option that does not exist in ClickUp.");
+  }
+  if (classification.clientOptionId && !options.client.some((option) => option.id === classification.clientOptionId)) {
+    throw new Error("The classifier returned a client option that does not exist in ClickUp.");
+  }
+
   const productIsEmpty = isCustomFieldEmpty(task.custom_fields?.find((field) => field.id === productFieldId)?.value);
   const clientIsEmpty = isCustomFieldEmpty(task.custom_fields?.find((field) => field.id === clientFieldId)?.value);
   const shouldUpdateProduct = Boolean(classification.productOptionId && (!onlyFillEmptyFields || productIsEmpty));
