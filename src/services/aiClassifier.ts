@@ -28,6 +28,11 @@ function normalizePhrase(value: string): string {
   return normalizeForMatch(value).replace(/[^a-z0-9]+/g, " ").trim();
 }
 
+function maskEmailAddresses(value: string): string {
+  // Email local parts/domains are not reliable customer identity signals (e.g. support@keeps).
+  return value.replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\b/gi, "[email omitted]");
+}
+
 interface CustomerHint {
   client: string;
   aliases?: string[];
@@ -140,11 +145,14 @@ export async function classifyTicket(
     throw new Error("The configured product and client fields must both have at least one option.");
   }
 
-  const accountIssue = isMyAccountIssue(title, description);
-  const customerHint = findCustomerHint(title, description);
+  const safeTitle = maskEmailAddresses(title);
+  const safeDescription = maskEmailAddresses(description);
+  const suppressClientForKeeps = containsPhrase(`${title}\n${description}`, "Keeps");
+  const accountIssue = isMyAccountIssue(safeTitle, safeDescription);
+  const customerHint = findCustomerHint(safeTitle, safeDescription);
   const mappedClient = findMappedClient(customerHint, clientOptions);
-  const descriptionProduct = findExplicitProduct(description);
-  const titleProduct = findExplicitProduct(title);
+  const descriptionProduct = findExplicitProduct(safeDescription);
+  const titleProduct = findExplicitProduct(safeTitle);
   const myAccountOption = productOptions.find((option) => {
     const label = normalizeForMatch(optionLabel(option)).replace(/\s+/g, " ").trim();
     return label === "my account" || label === "myacc";
@@ -155,7 +163,7 @@ export async function classifyTicket(
 
   const ai = new GoogleGenAI({ apiKey });
   const request = {
-    input: `Classify this support ticket using only the allowed ClickUp field options below. Read the description carefully and prioritize explicit product information there over general customer defaults. For client and product, return the exact option ID, never its name. Return null when no option is clearly supported by the ticket. Do not invent, paraphrase, or select an ID that is not listed. Confidence is a number from 0 to 1; use a value below 0.65 when the evidence is weak or ambiguous. The application uses the "Não Identificado" option for a null result or confidence below 0.65 when no customer default resolves the product.${customerHint ? `\n\nCustomer clue: map this ticket to ${customerHint.client}. If the ticket does not clearly identify a different product, the customer's usual product is ${customerHint.defaultProduct}.` : ""}${accountIssue ? `\n\nThis ticket concerns an account, login, password, credentials, authentication, or profile issue. Set product to the exact MYACC option ID ${myAccountOption!.id}.` : ""}\n\nCLIENTES options (id and name):\n${JSON.stringify(clientOptions.map((option) => ({ id: option.id, name: optionLabel(option) })))}\n\nPRODUTO options (id and name):\n${JSON.stringify(productOptions.map((option) => ({ id: option.id, name: optionLabel(option) })))}\n\nTicket title: ${title}\n\nTicket description: ${description}`,
+    input: `Classify this support ticket using only the allowed ClickUp field options below. Read the description carefully and prioritize explicit product information there over general customer defaults. Never infer the client from an email address, email domain, or sender/recipient address; those have been removed from the ticket text. If the excluded keyword "Keeps" appears anywhere in the original ticket, the client must be null. For client and product, return the exact option ID, never its name. Return null when no option is clearly supported by the ticket. Do not invent, paraphrase, or select an ID that is not listed. Confidence is a number from 0 to 1; use a value below 0.65 when the evidence is weak or ambiguous. The application uses the "Não Identificado" option for a null result or confidence below 0.65 when no customer default resolves the product.${customerHint ? `\n\nCustomer clue: map this ticket to ${customerHint.client}. If the ticket does not clearly identify a different product, the customer's usual product is ${customerHint.defaultProduct}.` : ""}${accountIssue ? `\n\nThis ticket concerns an account, login, password, credentials, authentication, or profile issue. Set product to the exact MYACC option ID ${myAccountOption!.id}.` : ""}\n\nCLIENTES options (id and name):\n${JSON.stringify(clientOptions.map((option) => ({ id: option.id, name: optionLabel(option) })))}\n\nPRODUTO options (id and name):\n${JSON.stringify(productOptions.map((option) => ({ id: option.id, name: optionLabel(option) })))}\n\nTicket title: ${safeTitle}\n\nTicket description: ${safeDescription}`,
     response_format: {
       type: "text",
       mime_type: "application/json",
@@ -185,7 +193,9 @@ export async function classifyTicket(
   const unidentifiedClient = findUnidentifiedOption(clientOptions);
   const unidentifiedProduct = findUnidentifiedOption(productOptions);
   const belowConfidenceThreshold = !Number.isFinite(confidence) || confidence < 0.65;
-  const selectedClient = mappedClient ?? (client && !belowConfidenceThreshold ? client : unidentifiedClient);
+  const selectedClient = suppressClientForKeeps
+    ? null
+    : mappedClient ?? (client && !belowConfidenceThreshold ? client : unidentifiedClient);
   const explicitProduct = mentionsProduct(description) ? descriptionProduct : titleProduct;
   const explicitProductOption = explicitProduct ? findProductOption(explicitProduct, productOptions) : null;
   const customerDefaultProduct = customerHint ? findProductOption(customerHint.defaultProduct, productOptions) : null;
