@@ -35,6 +35,14 @@ function maskEmailAddresses(value: string): string {
     .replace(/\bkeeps\b/gi, "[ignored keyword]");
 }
 
+function extractEmailDomainCustomerClues(value: string): string {
+  const genericDomainParts = new Set(["com", "co", "br", "net", "org", "io", "dev", "edu", "gov", "uk", "us", "app"]);
+  const clues = [...value.matchAll(/\b[A-Z0-9._%+-]+@([A-Z0-9.-]+)\b/gi)]
+    .flatMap((match) => match[1].split(/[.-]+/))
+    .filter((part) => part && !genericDomainParts.has(part.toLowerCase()) && part.toLowerCase() !== "keeps");
+  return clues.join(" ");
+}
+
 interface CustomerHint {
   client: string;
   aliases?: string[];
@@ -150,7 +158,8 @@ export async function classifyTicket(
   const safeTitle = maskEmailAddresses(title);
   const safeDescription = maskEmailAddresses(description);
   const accountIssue = isMyAccountIssue(safeTitle, safeDescription);
-  const customerHint = findCustomerHint(safeTitle, safeDescription);
+  const emailCustomerClues = extractEmailDomainCustomerClues(`${title}\n${description}`);
+  const customerHint = findCustomerHint(safeTitle, `${safeDescription}\n${emailCustomerClues}`);
   const mappedClient = findMappedClient(customerHint, clientOptions);
   const descriptionProduct = findExplicitProduct(safeDescription);
   const titleProduct = findExplicitProduct(safeTitle);
