@@ -51,7 +51,7 @@ interface CustomerHint {
 
 const customerHints: CustomerHint[] = [
   { client: "Porto Seguro", aliases: ["QRA"], defaultProduct: "KONQUEST" },
-  { client: "Quinto Andar", aliases: ["QuintoAndar"], defaultProduct: "KONQUEST" },
+  { client: "Quinto Andar", aliases: ["QuintoAndar", "corretor parceiro", "aplicativo do corretor"], defaultProduct: "KONQUEST" },
   { client: "Ligga", defaultProduct: "KONQUEST" },
   { client: "Crasa", aliases: ["UCCI", "UCICCRs", "UCI", "UCML2"], defaultProduct: "KONQUEST" },
   { client: "Tivit", aliases: ["Mobiflix"], defaultProduct: "KONQUEST" },
